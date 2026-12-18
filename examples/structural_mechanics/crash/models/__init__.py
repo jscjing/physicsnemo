@@ -16,5 +16,6 @@
 
 """Model wrappers of the crash recipes (:mod:`models.rollout`): the one-shot,
 autoregressive and time-conditional wrappers of the library models, the
-DeFormer network and its teacher-plus-corrector wrapper.
+DeFormer network and its teacher-plus-corrector wrapper; the flow map with a
+restartable state (:mod:`models.flow_map`).
 """

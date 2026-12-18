@@ -15,5 +15,6 @@
 # limitations under the License.
 
 """Trainer subclasses of the crash recipes; ``train.py`` holds the generic loop
-and selects a subclass through ``training.trainer_class``.
+and selects a subclass through ``training.trainer_class``
+(:mod:`trainers.px_yaris_trainer`, :mod:`trainers.flow_map_trainer`).
 """

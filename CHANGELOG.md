@@ -91,6 +91,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   integrates surface pressure and skin-friction coefficients into drag, lift,
   side and moment coefficients on a `physicsnemo.mesh` surface, on the device.
   The unified external aero recipe now computes its force coefficients with it.
+- Adds a flow map with a restartable state to
+  `examples/structural_mechanics/crash`: `GeoTransolverFlowMap`
+  (`models/flow_map.py`) carries a physical state per node, and one call
+  advances it by a step of any length, so a rollout can start from the initial
+  frame or from any later physical state. It comes with the trainer
+  `FlowMapTrainer` and the bumper recipe `bumper_geotransolver_flow_map`.
 
 ### Changed
 

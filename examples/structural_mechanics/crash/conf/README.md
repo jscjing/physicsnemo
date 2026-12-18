@@ -9,6 +9,10 @@ Recipe names start with their dataset: `px_yaris_*` is the full-vehicle
 Toyota Yaris dataset (Zarr stores), `biw_yaris_*` the body-in-white Yaris
 VTP data and `bumper_*` the bumper beam.
 
+`bumper_geotransolver_flow_map` trains the flow map of `models/flow_map.py`
+(`model/geotransolver_flow_map.yaml`, `trainers.flow_map_trainer.FlowMapTrainer`);
+its keys are described in the main README, section "Flow map".
+
 ## DeFormer on the full-vehicle Yaris dataset (`px_yaris_*`)
 
 | Recipe | Model | What it trains |

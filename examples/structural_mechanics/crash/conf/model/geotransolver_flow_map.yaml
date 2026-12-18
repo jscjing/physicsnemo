@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: Copyright (c) 2023 - 2026 NVIDIA CORPORATION & AFFILIATES.
+# SPDX-FileCopyrightText: All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Flow map with a restartable state (models.flow_map.GeoTransolverFlowMap).
+# State per node: position, velocity, plastic strain (optional), latent vector;
+# one backbone call advances it by a step of any length. The dataset-specific
+# values (???) are set by the experiment config.
+
+_target_: models.flow_map.GeoTransolverFlowMap
+_convert_: all
+
+functional_dim: ???       # 7 + plastic_state + latent_dim + num_static_features
+out_dim: ???              # 6 + plastic_state + stress_output + latent_dim
+geometry_dim: 3
+global_dim: null
+slice_num: 128
+n_layers: 6
+use_te: false
+time_input: false         # the step length is an input channel, not the backbone's time argument
+include_local_features: true
+activation_checkpointing: false
+checkpointing_ratio: 1.0
+activation_checkpointing_components: [blocks]
+
+### State ###
+num_time_steps: ${training.num_time_steps}
+frame_dt_ms: ???          # physical time between saved frames (ms)
+latent_dim: 16            # 0: no latent vector and no encoder
+encoder_hidden: 64
+num_static_features: 0    # static node feature channels of the datapipe
+plastic_state: true       # the first dynamic target is a plastic strain that cannot decrease
+stress_output: true       # the next dynamic target is a non-negative stress, read out only
+initial_velocity_keys: [velocity_x, null, null]  # global feature with v(0) along x, y, z (mm/ms); null = 0
+scales: ???               # magnitudes of the inputs and outputs, see the class docstring
+loss_units: ???           # error units of velocity, plastic strain and stress in the loss
+
+### Training rollouts ###
+train_steps:
+  multiples: [1, 2, 5, 10]  # supervised segment lengths in saved frames
+  split_prob: 0.5           # chance that a segment is advanced in two calls at a random time
+train_start:
+  mid_prob: 0.5             # chance that a rollout starts at a true later frame instead of the initial one
+  end_margin: null          # frames between the last such start and the last frame (null: the longest multiple)
+equal_calls: true           # the rollouts of an optimizer step share their number of backbone calls
+equal_calls_seed: 0         # must be the same on every GPU
+checkpoint_steps: true      # true | false | M: recompute all, none, or the calls after the first M in the backward pass
+
+### Evaluation rollout ###
+inference_trunk_frames: 1   # K: advance K frames per call, frames in between from the same batched call

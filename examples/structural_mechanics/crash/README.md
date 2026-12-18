@@ -192,8 +192,10 @@ readers/     vtp_reader.py, zarr_reader.py, px_yaris_reader.py
 datapipes/   datapipe.py (SimSample, graph and point-cloud datasets),
              px_yaris_dataset.py, local_neighborhoods.py (static kNN cache),
              surface_topology.py (contact facets and exclusions)
-models/      rollout.py: every model wrapper, DeFormer's network and corrector included
-trainers/    px_yaris_trainer.py: the exact held-out validation of the Yaris recipes
+models/      rollout.py: every model wrapper, DeFormer's network and corrector included;
+             flow_map.py: the flow map with a restartable state
+trainers/    px_yaris_trainer.py: the exact held-out validation of the Yaris recipes;
+             flow_map_trainer.py: the loss of the flow-map recipes
 metrics/     losses.py, penetration_metrics.py, validation_suite.py
 utils/       global_features, optimizers, warm_start, distributed, random_state
 conf/        Hydra configs (next section); post_processing/, tests/
@@ -209,6 +211,7 @@ puts the folders on the import path; Hydra targets name modules by dotted path
 conf/
 ├── bumper_geotransolver_oneshot.yaml       # ← self-contained experiment configs
 ├── bumper_geotransolver_time_conditional.yaml
+├── bumper_geotransolver_flow_map.yaml     # flow map with a restartable state
 ├── biw_yaris_geotransolver_oneshot.yaml
 ├── bumper_geoflare_oneshot.yaml
 ├── biw_yaris_geoflare_oneshot.yaml
@@ -227,6 +230,7 @@ conf/
 │   ├── geotransolver_autoregressive_rollout_training.yaml
 │   ├── geotransolver_one_step_rollout.yaml
 │   ├── geotransolver_time_conditional.yaml
+│   ├── geotransolver_flow_map.yaml
 │   ├── transolver_one_shot.yaml
 │   ├── figconvunet_one_shot.yaml
 │   └── mgn_one_shot.yaml
@@ -402,6 +406,7 @@ datapipe:
 |------|---------|-------|----------------|
 | `bumper_geotransolver_oneshot.yaml` | Bumper beam (VTP) | GeoTransolver one-shot | `python train.py --config-name=bumper_geotransolver_oneshot` |
 | `bumper_geotransolver_time_conditional.yaml` | Bumper beam (VTP) | GeoTransolver time-conditional | `python train.py --config-name=bumper_geotransolver_time_conditional` |
+| `bumper_geotransolver_flow_map.yaml` | Bumper beam (VTP) | GeoTransolver flow map | `python train.py --config-name=bumper_geotransolver_flow_map` |
 | `biw_yaris_geotransolver_oneshot.yaml` | Car body-in-white crash (VTP) | GeoTransolver one-shot | `python train.py --config-name=biw_yaris_geotransolver_oneshot` |
 | `bumper_geoflare_oneshot.yaml` | Bumper beam (VTP) | GeoFLARE one-shot | `python train.py --config-name=bumper_geoflare_oneshot` |
 | `biw_yaris_geoflare_oneshot.yaml` | Car body-in-white crash (VTP) | GeoFLARE one-shot | `python train.py --config-name=biw_yaris_geoflare_oneshot` |
@@ -412,14 +417,15 @@ datapipe:
 
 ### Choosing a time scheme
 
-Two rollout schemes are supported, selected by the experiment config (model + datapipe):
+Three rollout schemes come with experiment configs, selected by the experiment config (model + datapipe):
 
 | Scheme | Model | Datapipe `sample_type` | Behavior |
 |--------|-------|------------------------|----------|
 | **One-shot** | `geotransolver_one_shot` | `all_time_steps` | One sample per run. Model predicts the full trajectory `[N, T-1, Fo]` from t0 in a single forward pass. Lower training cost, competitive accuracy. |
 | **Time-conditional** | `geotransolver_time_conditional` | `one_time_step` | One sample per run per timestep. Model predicts a single step `[N, Fo]` conditioned on normalized time `t/(T-1)`. Best accuracy for long horizons; higher training cost. Inference always rolls out the full trajectory. |
+| **Flow map** | `geotransolver_flow_map` | `all_time_steps` | One sample per run. The model carries a physical state per node and one call advances it by a step of any length; training supervises a few frames per run along a random schedule of steps. Inference returns the full trajectory, from the initial frame or from any later physical state. See [Flow map](#flow-map-variable-step-rollout-with-a-restartable-state). |
 
-Use **one-shot** when you need fast iteration or have limited compute. Use **time-conditional** when validation quality matters most. See [Development tips](#development-tips) for a comparison table.
+Use **one-shot** when you need fast iteration or have limited compute. Use **time-conditional** when validation quality matters most. Use the **flow map** when a rollout has to start from a later physical state or take steps of different lengths. See [Development tips](#development-tips) for a comparison table of the first two.
 
 Two additional schemes are available in the rollout (`geotransolver_autoregressive_rollout_training`, `geotransolver_one_step_rollout`) but are not provided as premade experiment configs. You can enable them by selecting the corresponding model in `conf/model/` and configuring the datapipe accordingly.
 
@@ -442,6 +448,59 @@ defaults:
   - training: default
   - _self_
 ```
+
+## Flow map: variable-step rollout with a restartable state
+
+`models/flow_map.py` (`GeoTransolverFlowMap`) carries a state per node, the position, the velocity, the
+effective plastic strain and a latent vector, and one backbone call advances it by a step of any length `h`
+in physical time. The step length is an input, so the same network takes short and long steps. The latent
+vector is never handed over from outside: at the start of a rollout a small encoder computes it from the
+physical state and the case inputs. A rollout can therefore start from the initial frame or from the
+positions and velocities (and plastic strain) of any later time.
+
+```bash
+python train.py --config-name=bumper_geotransolver_flow_map \
+    training.raw_data_dir=... training.raw_data_dir_validation=... \
+    training.global_features_filepath=...
+```
+
+**Training.** Each optimizer step rolls a case out once. The rollout starts at the initial frame or, with
+probability `train_start.mid_prob`, at a true later frame, and advances in segments drawn from
+`train_steps.multiples` (in saved frames). A segment is split into two calls at a random time with
+probability `train_steps.split_prob`. Only the segment ends are supervised, so a case of 50 frames costs
+about 16 backbone calls per step with the recipe's values. `training.trainer_class:
+trainers.flow_map_trainer.FlowMapTrainer` pairs these frames with their labels and measures positions in
+millimetres over `training.loss_scale_mm` and velocity, plastic strain and stress in the units of
+`model.loss_units`.
+
+| Key | Recipe value | Meaning |
+| --- | --- | --- |
+| `model.train_steps.multiples`, `split_prob` | `[1, 2, 5, 10]`, 0.5 | segment lengths in saved frames; chance of a split |
+| `model.train_start.mid_prob` | 0.5 | share of rollouts that start at a true later frame |
+| `model.equal_calls` | true | the rollouts of one step, on every GPU, make the same number of calls, so none waits or is padded; every schedule keeps its probability |
+| `training.cases_per_step` | 4 | cases side by side on one GPU (same node count); with several GPUs use 1 |
+| `model.checkpoint_steps` | 12 | calls of a rollout that keep their activations; later calls are recomputed in the backward pass (`true`: all recomputed, least memory) |
+| `model.latent_dim` | 16 | width of the latent vector; 0 removes it |
+| `model.plastic_state`, `stress_output` | true, true | switch the plastic strain and the stress off for data without them |
+
+**Inference.** `inference.py` and the validation of `train.py` call the model in evaluation mode, which
+returns every saved frame. `model.inference_trunk_frames: K` advances the state `K` frames per call and
+reads the frames in between off the same batched call (`K = 1`: one-frame steps). From Python:
+
+```python
+cond = model.condition(sample, data_stats)
+frames = model.predict(sample, data_stats, trunk_frames=5)            # every frame, 5-frame trunk
+state = model.make_state(cond, x_mm, v_mm_per_ms, plastic_strain)     # a physical state of frame k
+rest = model.predict(sample, data_stats, start_frame=k, state=state)  # the frames after k
+ends, saved_frames = model.rollout(sample, data_stats, steps=[10, 10, 5, 25])  # any schedule
+```
+
+**Another dataset.** Set in the experiment config: `model.frame_dt_ms` (time between saved frames),
+`model.scales` and `model.loss_units` (typical magnitudes of displacement, velocity, their rates and the
+fields), `model.initial_velocity_keys` (the global feature that holds the initial velocity per axis), and
+the channel counts `functional_dim = 7 + plastic_state + latent_dim + static features` and
+`out_dim = 6 + plastic_state + stress_output + latent_dim`. The dynamic targets must be ordered plastic
+strain, then stress, as far as they are switched on.
 
 ## Datapipe: how inputs are constructed and normalized
 
